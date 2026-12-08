@@ -146,3 +146,7 @@ GET    /api/gh-issues/:projectId/image?u=&exp=&sig=
   API 응답에는 값 대신 보유 여부만 내려줍니다.
 - 에이전트 실행 시 활성 Claude 계정의 OAuth 토큰을 복호화해 SDK `env`(`CLAUDE_CODE_OAUTH_TOKEN`)로
   주입합니다 (프로세스 전역 키 미사용).
+- 로컬 CLI 계정은 `CLAUDE_LOCAL_CLI_ENABLED=true`일 때만 연결할 수 있습니다. 토큰을 저장하지 않고
+  백엔드 호스트에 로그인된 claude CLI로 실행하므로, 모든 사용자의 실행이 서버 운영자의 구독으로
+  과금됩니다. 컨테이너 배포 시 로그인 정보 마운트 등은 [DEPLOY.md](./DEPLOY.md#로컬-cli-로그인으로-실행-선택) 참고.
+  `CLAUDE_CLI_PATH`를 주면 SDK 내장 CLI 대신 설치된 claude로 실행합니다.

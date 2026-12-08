@@ -19,6 +19,13 @@ export class AddAccountDto {
   label?: string;
 }
 
+/** 로컬 CLI 계정 추가. 토큰 없이 라벨만 받는다. */
+export class AddLocalCliAccountDto {
+  @IsOptional()
+  @IsString()
+  label?: string;
+}
+
 export class UpdateAccountDto {
   @IsOptional() @IsString() @MinLength(1) label?: string;
   /** "" → 전역 기본 사용, 값 → 모델 id */

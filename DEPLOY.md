@@ -64,6 +64,8 @@ docker compose up --build
 | `JWT_EXPIRES_IN` |  | 토큰 만료 (기본 `7d`) |
 | `WEB_ORIGIN` |  | CORS 허용 오리진(쉼표 구분). 프론트 도메인 |
 | `ANTHROPIC_OAUTH_TOKEN` |  | 활성 Claude 계정이 없을 때 폴백 OAuth 토큰 |
+| `CLAUDE_LOCAL_CLI_ENABLED` |  | `true`면 '로컬 CLI' 계정 허용. 모든 사용자가 호스트에 로그인된 claude CLI(운영자 구독)로 실행. `true`/`false`만 받음, 기본 `false`. 아래 [로컬 CLI 로그인으로 실행](#로컬-cli-로그인으로-실행-선택) 참고 |
+| `CLAUDE_CLI_PATH` |  | 실행에 쓸 claude 실행 파일의 절대경로. 미설정 시 SDK 내장 CLI. 부팅 시 실행 가능한지 확인 |
 | `PORT` |  | 기본 3001 |
 
 ### 프론트 (apps/web)
@@ -79,3 +81,29 @@ docker compose up --build
 프로젝트별 작업 디렉터리(`cwd`, git 체크아웃)에서 동작합니다. 따라서 백엔드 호스트는
 **컨테이너/VM(상시 프로세스 + 쓰기 가능 파일시스템)** 이어야 하며, 서버리스에서는
 동작하지 않습니다. 관리·공유·이슈 등록 등 나머지 기능은 제약이 없습니다.
+
+## 로컬 CLI 로그인으로 실행 (선택)
+
+`CLAUDE_LOCAL_CLI_ENABLED=true`면 사용자가 계정 화면에서 토큰 대신 **로컬 CLI** 계정을
+연결할 수 있습니다. 이 계정으로 실행하면 토큰 없이, 백엔드 호스트에 로그인된 claude CLI
+(`~/.claude/.credentials.json`)로 인증합니다.
+
+- **과금**: 모든 사용자의 로컬 CLI 실행이 서버 운영자의 Claude 구독으로 과금되고, 그 구독의
+  사용 한도를 함께 씁니다. 켜기 전에 확인하세요.
+- **컨테이너(Docker·Render)**: 이미지에는 `~/.claude`가 없으므로 운영자가 로그인 정보를 넣어야 합니다.
+  컨테이너는 root로 실행되어 경로는 `/root/.claude`입니다.
+  - 호스트의 `~/.claude`를 쓰기 가능하게 마운트합니다. CLI가 토큰을 갱신하며 파일을 다시 씁니다.
+
+    ```yaml
+    # docker-compose.yml의 api 서비스
+    environment:
+      CLAUDE_LOCAL_CLI_ENABLED: "true"
+    volumes:
+      - ~/.claude:/root/.claude
+    ```
+
+  - 또는 컨테이너 안에서 `claude auth login`으로 한 번 로그인합니다(이미지에 `claude` 명령이
+    없으면 설치 필요). 재배포 후에도 남도록 `/root/.claude`는 영구 디스크여야 합니다
+    (Render는 Persistent Disk를 이 경로에 붙입니다).
+  - 로그인 정보를 다른 경로에 두면 `CLAUDE_CONFIG_DIR`로 지정합니다. 이 값은 로컬 CLI 실행에만 넘어갑니다.
+- 스위치를 끄면 로컬 CLI 계정의 실행은 오류로 끝납니다. 다른 토큰으로 대신 실행하지 않습니다.

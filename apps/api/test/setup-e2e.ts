@@ -13,3 +13,5 @@ process.env.DATABASE_URL =
   "postgresql://claude:claude@localhost:5432/claude_management?schema=public";
 // 활성 계정/폴백 없이도 부팅되도록 OAuth 토큰은 미설정 유지
 delete process.env.ANTHROPIC_OAUTH_TOKEN;
+// 로컬 CLI 계정은 꺼진 서버로 고정한다(개발자 .env 값과 무관하게 같은 결과).
+process.env.CLAUDE_LOCAL_CLI_ENABLED = "false";

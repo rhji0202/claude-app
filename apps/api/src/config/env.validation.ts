@@ -1,5 +1,17 @@
+import { accessSync, constants, statSync } from "node:fs";
+import { isAbsolute } from "node:path";
 import { z } from "zod";
 import { DEFAULT_MODEL, EFFORT_LEVELS, MODEL_IDS } from "@claude-app/shared";
+
+/** 실행 가능한 파일인가(디렉터리 제외). 심볼릭 링크는 대상 기준. */
+function isExecutableFile(p: string): boolean {
+  try {
+    accessSync(p, constants.X_OK);
+    return statSync(p).isFile();
+  } catch {
+    return false;
+  }
+}
 
 /**
  * 환경변수 검증 스키마. 부팅 시 @nestjs/config가 이 함수로 검증한다.
@@ -19,6 +31,30 @@ export const envSchema = z.object({
   JWT_EXPIRES_IN: z.string().default("7d"),
   // 활성 Claude 계정이 없을 때의 폴백 OAuth 토큰 (선택, sk-ant-oat...)
   ANTHROPIC_OAUTH_TOKEN: z.string().optional(),
+  // '로컬 CLI' 계정 허용 여부. 켜면 누구나 서버에 로그인된 claude CLI(운영자 구독)로
+  // 실행할 수 있다. "true"/"false"만 받는다 — z.coerce.boolean은 "false"도 true로 만든다.
+  // 빈 값(`CLAUDE_LOCAL_CLI_ENABLED=`, compose의 `${X:-}`)은 미설정과 같이 꺼짐으로 본다.
+  CLAUDE_LOCAL_CLI_ENABLED: z
+    .preprocess(
+      (v) => (v === "" ? undefined : v),
+      z
+        .enum(["true", "false"], {
+          message: 'CLAUDE_LOCAL_CLI_ENABLED는 "true" 또는 "false"여야 합니다.',
+        })
+        .default("false"),
+    )
+    .transform((v) => v === "true"),
+  // 에이전트 실행에 쓸 claude 실행 파일(선택). 미설정 시 SDK 내장 CLI를 쓴다.
+  // SDK는 실행 디렉터리(worktree)에서 띄우므로 절대경로만 받고, 오타로 첫 실행이
+  // 실패하지 않도록 부팅 시 실행 가능한지 확인한다.
+  CLAUDE_CLI_PATH: z
+    .string()
+    .optional()
+    .transform((v) => v || undefined)
+    .refine(
+      (p) => p === undefined || (isAbsolute(p) && isExecutableFile(p)),
+      "CLAUDE_CLI_PATH는 실행 가능한 claude 파일의 절대경로여야 합니다.",
+    ),
   // 실행 기본 모델(계정별 지정이 없을 때). 오타난 모델 id로 첫 실행이 실패하는 것을
   // 막기 위해 부팅 시 알려진 목록(계열 별칭 opus·sonnet·haiku·fable 또는 예전 고정 id)으로
   // 제한한다. 별칭은 Agent SDK가 그 계열의 최신 모델로 풀어 준다(shared/models.ts).

@@ -13,21 +13,30 @@ type BuildEnv = (
   gitToken: string | null,
   claudeAccountId?: string | null,
   accountOwnerId?: string | null,
-) => Promise<{
-  env: Record<string, string | undefined>;
-  accountId: string | null;
-}>;
+) => Promise<
+  | {
+      ok: true;
+      env: Record<string, string | undefined>;
+      accountId: string | null;
+    }
+  | { ok: false; error: string }
+>;
 
 describe("AgentService.buildEnv (자격증명 라우팅)", () => {
   let service: AgentService;
   let config: { get: jest.Mock };
   let accounts: {
-    getActiveToken: jest.Mock;
-    getActiveAccountId: jest.Mock;
-    getTokenById: jest.Mock;
+    getActiveCredential: jest.Mock;
+    getCredentialById: jest.Mock;
   };
 
-  function buildEnv(
+  /** 토큰 계정 자격증명(서비스가 돌려주는 모양). */
+  const tokenAccount = (accountId: string, token: string) => ({
+    accountId,
+    credential: { kind: "token", token },
+  });
+
+  function buildEnvResult(
     userId: string | undefined,
     gitToken: string | null,
     claudeAccountId?: string | null,
@@ -41,12 +50,33 @@ describe("AgentService.buildEnv (자격증명 라우팅)", () => {
     );
   }
 
+  /** 성공을 기대하는 경우 — 실행 거부면 테스트를 실패시킨다. */
+  async function buildEnv(
+    userId: string | undefined,
+    gitToken: string | null,
+    claudeAccountId?: string | null,
+    accountOwnerId?: string | null,
+  ) {
+    const r = await buildEnvResult(
+      userId,
+      gitToken,
+      claudeAccountId,
+      accountOwnerId,
+    );
+    if (!r.ok) throw new Error(`실행 거부: ${r.error}`);
+    return r;
+  }
+
+  /** config.get 목에 키별 값을 준다(나머지는 undefined). */
+  function setConfig(values: Record<string, unknown>) {
+    config.get.mockImplementation((k: string) => values[k]);
+  }
+
   beforeEach(() => {
     config = { get: jest.fn().mockReturnValue(undefined) };
     accounts = {
-      getActiveToken: jest.fn().mockResolvedValue(null),
-      getActiveAccountId: jest.fn().mockResolvedValue(null),
-      getTokenById: jest.fn().mockResolvedValue(null),
+      getActiveCredential: jest.fn().mockResolvedValue(null),
+      getCredentialById: jest.fn().mockResolvedValue(null),
     };
     service = new AgentService(
       {} as unknown as PrismaService,
@@ -60,14 +90,16 @@ describe("AgentService.buildEnv (자격증명 라우팅)", () => {
   });
 
   it("활성 계정의 oat 토큰 → CLAUDE_CODE_OAUTH_TOKEN, ANTHROPIC_API_KEY 제거", async () => {
-    accounts.getActiveToken.mockResolvedValue("sk-ant-oat01-ACTIVE");
+    accounts.getActiveCredential.mockResolvedValue(
+      tokenAccount("acc-active", "sk-ant-oat01-ACTIVE"),
+    );
     const { env } = await buildEnv("u1", null);
     expect(env.CLAUDE_CODE_OAUTH_TOKEN).toBe("sk-ant-oat01-ACTIVE");
     expect(env.ANTHROPIC_API_KEY).toBeUndefined();
   });
 
   it("활성 계정 없으면 .env ANTHROPIC_OAUTH_TOKEN 폴백", async () => {
-    accounts.getActiveToken.mockResolvedValue(null);
+    accounts.getActiveCredential.mockResolvedValue(null);
     config.get.mockImplementation((k: string) =>
       k === "ANTHROPIC_OAUTH_TOKEN" ? "sk-ant-oat01-FALLBACK" : undefined,
     );
@@ -76,7 +108,9 @@ describe("AgentService.buildEnv (자격증명 라우팅)", () => {
   });
 
   it("일반 API 키(sk-ant-api…)는 ANTHROPIC_API_KEY로, OAuth 제거", async () => {
-    accounts.getActiveToken.mockResolvedValue("sk-ant-api03-KEY");
+    accounts.getActiveCredential.mockResolvedValue(
+      tokenAccount("acc-active", "sk-ant-api03-KEY"),
+    );
     const { env } = await buildEnv("u1", null);
     expect(env.ANTHROPIC_API_KEY).toBe("sk-ant-api03-KEY");
     expect(env.CLAUDE_CODE_OAUTH_TOKEN).toBeUndefined();
@@ -220,37 +254,46 @@ describe("AgentService.buildEnv (자격증명 라우팅)", () => {
 
   it("userId 없으면 계정 조회를 건너뛴다", async () => {
     await buildEnv(undefined, null);
-    expect(accounts.getActiveToken).not.toHaveBeenCalled();
+    expect(accounts.getActiveCredential).not.toHaveBeenCalled();
   });
 
   it("프로젝트 지정 계정이 활성 계정보다 우선(소유자 id 함께 전달)", async () => {
-    accounts.getTokenById.mockResolvedValue("sk-ant-oat01-PROJECT");
-    accounts.getActiveToken.mockResolvedValue("sk-ant-oat01-ACTIVE");
+    accounts.getCredentialById.mockResolvedValue(
+      tokenAccount("acc-1", "sk-ant-oat01-PROJECT"),
+    );
+    accounts.getActiveCredential.mockResolvedValue(
+      tokenAccount("acc-active", "sk-ant-oat01-ACTIVE"),
+    );
     const { env } = await buildEnv("u1", null, "acc-1", "owner-1");
     // 소유권 재확인을 위해 기대 소유자(=프로젝트 owner) id도 함께 전달한다.
-    expect(accounts.getTokenById).toHaveBeenCalledWith("acc-1", "owner-1");
+    expect(accounts.getCredentialById).toHaveBeenCalledWith("acc-1", "owner-1");
     expect(env.CLAUDE_CODE_OAUTH_TOKEN).toBe("sk-ant-oat01-PROJECT");
     // 지정 계정이 있으면 활성 계정은 조회조차 안 함
-    expect(accounts.getActiveToken).not.toHaveBeenCalled();
+    expect(accounts.getActiveCredential).not.toHaveBeenCalled();
   });
 
   it("프로젝트 지정 계정 토큰이 없으면 활성 계정으로 폴백", async () => {
-    accounts.getTokenById.mockResolvedValue(null);
-    accounts.getActiveToken.mockResolvedValue("sk-ant-oat01-ACTIVE");
+    accounts.getCredentialById.mockResolvedValue(null);
+    accounts.getActiveCredential.mockResolvedValue(
+      tokenAccount("acc-active", "sk-ant-oat01-ACTIVE"),
+    );
     const { env } = await buildEnv("u1", null, "acc-gone");
     expect(env.CLAUDE_CODE_OAUTH_TOKEN).toBe("sk-ant-oat01-ACTIVE");
   });
 
   // 사용량 귀속: 실제 자격증명을 제공한 계정 id를 함께 반환한다("계정 없음" 버그 방지).
   it("지정 계정 토큰이 있으면 accountId=지정 계정", async () => {
-    accounts.getTokenById.mockResolvedValue("sk-ant-oat01-PROJECT");
+    accounts.getCredentialById.mockResolvedValue(
+      tokenAccount("acc-1", "sk-ant-oat01-PROJECT"),
+    );
     const { accountId } = await buildEnv("u1", null, "acc-1");
     expect(accountId).toBe("acc-1");
   });
 
   it("활성 계정 폴백이면 accountId=활성 계정 id (프로젝트 계정 미지정이어도 귀속)", async () => {
-    accounts.getActiveToken.mockResolvedValue("sk-ant-oat01-ACTIVE");
-    accounts.getActiveAccountId.mockResolvedValue("acc-active");
+    accounts.getActiveCredential.mockResolvedValue(
+      tokenAccount("acc-active", "sk-ant-oat01-ACTIVE"),
+    );
     const { accountId } = await buildEnv("u1", null);
     expect(accountId).toBe("acc-active");
   });
@@ -261,6 +304,198 @@ describe("AgentService.buildEnv (자격증명 라우팅)", () => {
     );
     const { accountId } = await buildEnv("u1", null);
     expect(accountId).toBeNull();
+  });
+
+  describe("로컬 CLI 계정", () => {
+    const localCli = (accountId: string) => ({
+      accountId,
+      credential: { kind: "local-cli" },
+    });
+
+    afterEach(() => {
+      delete process.env.CLAUDE_CONFIG_DIR;
+    });
+
+    it("토큰 변수 없이 실행하고 사용량은 그 계정에 귀속한다", async () => {
+      // .env 폴백 토큰이 있어도 섞이면 안 된다 — 로컬 로그인 대신 그 토큰으로 과금된다.
+      setConfig({
+        CLAUDE_LOCAL_CLI_ENABLED: true,
+        ANTHROPIC_OAUTH_TOKEN: "sk-ant-oat01-FALLBACK",
+      });
+      accounts.getActiveCredential.mockResolvedValue(localCli("acc-cli"));
+      const { env, accountId } = await buildEnv("u1", null);
+      expect(env.CLAUDE_CODE_OAUTH_TOKEN).toBeUndefined();
+      expect(env.ANTHROPIC_API_KEY).toBeUndefined();
+      expect(accountId).toBe("acc-cli");
+    });
+
+    it("로그인 정보 위치(HOME·CLAUDE_CONFIG_DIR)를 넘긴다", async () => {
+      setConfig({ CLAUDE_LOCAL_CLI_ENABLED: true });
+      process.env.CLAUDE_CONFIG_DIR = "/srv/claude-config";
+      accounts.getActiveCredential.mockResolvedValue(localCli("acc-cli"));
+      const { env } = await buildEnv("u1", null);
+      expect(env.CLAUDE_CONFIG_DIR).toBe("/srv/claude-config");
+      expect(env.HOME).toBe(process.env.HOME);
+    });
+
+    it("토큰 계정 실행에는 CLAUDE_CONFIG_DIR를 넘기지 않는다", async () => {
+      process.env.CLAUDE_CONFIG_DIR = "/srv/claude-config";
+      accounts.getActiveCredential.mockResolvedValue(
+        tokenAccount("acc-active", "sk-ant-oat01-ACTIVE"),
+      );
+      const { env } = await buildEnv("u1", null);
+      expect(env.CLAUDE_CONFIG_DIR).toBeUndefined();
+    });
+
+    it("서버 스위치가 꺼져 있으면 실행을 거부한다", async () => {
+      setConfig({ CLAUDE_LOCAL_CLI_ENABLED: false });
+      accounts.getActiveCredential.mockResolvedValue(localCli("acc-cli"));
+      const r = await buildEnvResult("u1", null);
+      expect(r.ok).toBe(false);
+    });
+
+    it("스위치가 꺼진 지정 계정은 다른 자격증명으로 넘어가지 않는다", async () => {
+      // 프로젝트가 로컬 CLI 계정을 지정했는데 꺼져 있다. 활성 토큰 계정이나
+      // .env 토큰으로 조용히 실행하면 사용자가 고르지 않은 구독이 과금된다.
+      setConfig({
+        CLAUDE_LOCAL_CLI_ENABLED: false,
+        ANTHROPIC_OAUTH_TOKEN: "sk-ant-oat01-FALLBACK",
+      });
+      accounts.getCredentialById.mockResolvedValue(localCli("acc-cli"));
+      accounts.getActiveCredential.mockResolvedValue(
+        tokenAccount("acc-active", "sk-ant-oat01-ACTIVE"),
+      );
+      const r = await buildEnvResult("u1", null, "acc-cli", "u1");
+      expect(r.ok).toBe(false);
+    });
+  });
+});
+
+/**
+ * 로컬 CLI 스위치와 CLAUDE_CLI_PATH가 실제 실행(run·runStream)에 닿는지.
+ * SDK query()는 목이다 — 넘겨받은 옵션과 호출 여부로 판단한다.
+ */
+describe("AgentService — 로컬 CLI 실행·CLI 경로", () => {
+  let sdkQuery: jest.Mock;
+  let configValues: Record<string, unknown>;
+  let activeCredential: unknown;
+
+  function makeService() {
+    const prisma = {
+      project: {
+        findUnique: jest.fn().mockResolvedValue({
+          id: "p1",
+          gitTokenEnc: null,
+          claudeAccountId: null,
+          ownerId: "u1",
+        }),
+      },
+      projectMcpServer: { findMany: jest.fn().mockResolvedValue([]) },
+      projectSkill: { findMany: jest.fn().mockResolvedValue([]) },
+    };
+    return new AgentService(
+      prisma as unknown as PrismaService,
+      { decryptOptional: () => null } as unknown as CryptoService,
+      {
+        get: jest.fn((k: string) => configValues[k]),
+      } as unknown as ConfigService,
+      {
+        getModelConfig: jest.fn().mockResolvedValue({
+          model: "haiku",
+          effort: null,
+          effortSupported: true,
+        }),
+        getActiveCredential: jest.fn().mockResolvedValue(activeCredential),
+        getCredentialById: jest.fn().mockResolvedValue(null),
+      } as unknown as ClaudeAccountService,
+    );
+  }
+
+  beforeEach(async () => {
+    const sdk = (await import("@anthropic-ai/claude-agent-sdk")) as unknown as {
+      query: jest.Mock;
+    };
+    sdkQuery = sdk.query;
+    sdkQuery.mockReset();
+    sdkQuery.mockImplementation(() =>
+      Object.assign(
+        (async function* () {
+          yield { type: "system", subtype: "init", session_id: "s1" };
+          yield { type: "result", subtype: "success", result: "OK" };
+        })(),
+        { interrupt: jest.fn(), setModel: jest.fn() },
+      ),
+    );
+    configValues = {};
+    activeCredential = { accountId: "acc-cli", credential: { kind: "local-cli" } };
+  });
+
+  it("스위치가 꺼지면 run은 SDK를 띄우지 않고 오류로 끝난다", async () => {
+    configValues = { CLAUDE_LOCAL_CLI_ENABLED: false };
+    const res = await makeService().run("p1", {
+      prompt: "hi",
+      userId: "u1",
+      cwd: "/wt",
+    });
+    expect(res.status).toBe("error");
+    expect(res.error).toContain("CLAUDE_LOCAL_CLI_ENABLED");
+    expect(sdkQuery).not.toHaveBeenCalled();
+  });
+
+  it("스위치가 꺼지면 runStream은 SDK를 띄우지 않고 error 이벤트를 낸다", async () => {
+    configValues = { CLAUDE_LOCAL_CLI_ENABLED: false };
+    const events: AgentStreamEvent[] = [];
+    await makeService().runStream(
+      "p1",
+      { prompt: "hi", userId: "u1", cwd: "/wt" },
+      (e) => events.push(e),
+    );
+    expect(events.map((e) => e.type)).toEqual(["error"]);
+    expect(sdkQuery).not.toHaveBeenCalled();
+  });
+
+  it("스위치가 켜지면 토큰 없이 실행하고 결과를 그 계정에 귀속한다", async () => {
+    configValues = { CLAUDE_LOCAL_CLI_ENABLED: true };
+    const res = await makeService().run("p1", {
+      prompt: "hi",
+      userId: "u1",
+      cwd: "/wt",
+    });
+    expect(res).toMatchObject({ status: "ok", accountId: "acc-cli" });
+    const { env } = sdkQuery.mock.calls[0][0].options;
+    expect(env.CLAUDE_CODE_OAUTH_TOKEN).toBeUndefined();
+    expect(env.ANTHROPIC_API_KEY).toBeUndefined();
+  });
+
+  it("CLAUDE_CLI_PATH가 있으면 run·runStream 모두 그 실행 파일을 쓴다", async () => {
+    configValues = {
+      CLAUDE_LOCAL_CLI_ENABLED: true,
+      CLAUDE_CLI_PATH: "/opt/claude/bin/claude",
+    };
+    const service = makeService();
+    await service.run("p1", { prompt: "hi", userId: "u1", cwd: "/wt" });
+    await service.runStream(
+      "p1",
+      { prompt: "hi", userId: "u1", cwd: "/wt" },
+      () => {},
+    );
+    expect(sdkQuery).toHaveBeenCalledTimes(2);
+    for (const [arg] of sdkQuery.mock.calls)
+      expect(arg.options.pathToClaudeCodeExecutable).toBe(
+        "/opt/claude/bin/claude",
+      );
+  });
+
+  it("CLAUDE_CLI_PATH가 없으면 SDK 내장 CLI를 쓴다(옵션 생략)", async () => {
+    // 토큰 계정 실행도 같은 규칙이다 — CLI 경로는 자격증명 종류와 무관하다.
+    activeCredential = {
+      accountId: "acc-1",
+      credential: { kind: "token", token: "sk-ant-oat01-X" },
+    };
+    await makeService().run("p1", { prompt: "hi", userId: "u1", cwd: "/wt" });
+    expect(sdkQuery.mock.calls[0][0].options).not.toHaveProperty(
+      "pathToClaudeCodeExecutable",
+    );
   });
 });
 
@@ -666,9 +901,8 @@ describe("AgentService.runStream — Query 제어 핸들", () => {
           effort: null,
           effortSupported: false,
         }),
-        getActiveToken: jest.fn().mockResolvedValue(null),
-        getActiveAccountId: jest.fn().mockResolvedValue(null),
-        getTokenById: jest.fn().mockResolvedValue(null),
+        getActiveCredential: jest.fn().mockResolvedValue(null),
+        getCredentialById: jest.fn().mockResolvedValue(null),
       } as unknown as ClaudeAccountService,
     );
     // 프로젝트에 연결된 MCP·스킬 조회는 이 테스트 범위 밖 — 빈 배열로 고정.
@@ -920,9 +1154,8 @@ describe("AgentService.runStream — 진행 이벤트 방출", () => {
           effort: null,
           effortSupported: false,
         }),
-        getActiveToken: jest.fn().mockResolvedValue(null),
-        getActiveAccountId: jest.fn().mockResolvedValue(null),
-        getTokenById: jest.fn().mockResolvedValue(null),
+        getActiveCredential: jest.fn().mockResolvedValue(null),
+        getCredentialById: jest.fn().mockResolvedValue(null),
       } as unknown as ClaudeAccountService,
     );
   });
@@ -1042,9 +1275,8 @@ describe("AgentService.runStream — 서브에이전트(Task) 이벤트", () => 
           effort: null,
           effortSupported: false,
         }),
-        getActiveToken: jest.fn().mockResolvedValue(null),
-        getActiveAccountId: jest.fn().mockResolvedValue(null),
-        getTokenById: jest.fn().mockResolvedValue(null),
+        getActiveCredential: jest.fn().mockResolvedValue(null),
+        getCredentialById: jest.fn().mockResolvedValue(null),
       } as unknown as ClaudeAccountService,
     );
   });
@@ -1183,9 +1415,8 @@ describe("AgentService.runStream — 재시도·사용량 한도 알림", () => 
           effort: null,
           effortSupported: false,
         }),
-        getActiveToken: jest.fn().mockResolvedValue(null),
-        getActiveAccountId: jest.fn().mockResolvedValue(null),
-        getTokenById: jest.fn().mockResolvedValue(null),
+        getActiveCredential: jest.fn().mockResolvedValue(null),
+        getCredentialById: jest.fn().mockResolvedValue(null),
       } as unknown as ClaudeAccountService,
     );
   });
@@ -1428,9 +1659,8 @@ describe("AgentService.runStream — 서브에이전트 중첩 트랜스크립�
           effort: null,
           effortSupported: false,
         }),
-        getActiveToken: jest.fn().mockResolvedValue(null),
-        getActiveAccountId: jest.fn().mockResolvedValue(null),
-        getTokenById: jest.fn().mockResolvedValue(null),
+        getActiveCredential: jest.fn().mockResolvedValue(null),
+        getCredentialById: jest.fn().mockResolvedValue(null),
       } as unknown as ClaudeAccountService,
     );
   });
