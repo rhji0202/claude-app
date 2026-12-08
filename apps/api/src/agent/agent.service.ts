@@ -1051,8 +1051,9 @@ export class AgentService {
         }
 
         if (m.type === "result") {
-          // 없는 세션 resume은 내용 없이 오류 result로 끝난다 — 폴백이 받도록 넘긴다.
-          if (m.subtype !== "success" && resumeInFlight && !sawContent) {
+          // resume한 세션이 시작(init)도 못 하고 끝났다 = 없는 세션. 폴백이 받도록 넘긴다.
+          // 시작된 뒤의 오류(사용자 중단 등)는 새 세션으로 다시 돌리면 맥락을 잃는다.
+          if (m.subtype !== "success" && resumeInFlight && !sessionId) {
             throw new Error(this.describeResultError(m));
           }
           const usage = this.parseUsage(m);
@@ -1359,8 +1360,9 @@ export class AgentService {
           }
         }
         if (m.type === "result") {
-          // 없는 세션 resume은 내용 없이 오류 result로 끝난다 — 폴백이 받도록 넘긴다.
-          if (m.subtype !== "success" && resumeInFlight && !sawContent) {
+          // resume한 세션이 시작(init)도 못 하고 끝났다 = 없는 세션. 폴백이 받도록 넘긴다.
+          // 시작된 뒤의 오류(사용자 중단 등)는 새 세션으로 다시 돌리면 맥락을 잃는다.
+          if (m.subtype !== "success" && resumeInFlight && !sessionId) {
             throw new Error(this.describeResultError(m));
           }
           const usage = this.parseUsage(m);
