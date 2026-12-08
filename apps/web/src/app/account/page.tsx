@@ -1,7 +1,14 @@
 "use client";
 
 import { useCallback, useEffect, useState } from "react";
-import { CheckCircle2, Trash2, Plus, KeyRound, UserCog } from "lucide-react";
+import {
+  CheckCircle2,
+  Trash2,
+  Plus,
+  KeyRound,
+  Terminal,
+  UserCog,
+} from "lucide-react";
 import { toast } from "sonner";
 import {
   EFFORT_LEVELS,
@@ -27,10 +34,13 @@ import { Skeleton } from "@/components/ui/skeleton";
 interface ClaudeAccount {
   id: string;
   label: string;
+  /** TOKEN = 붙여넣은 토큰, LOCAL_CLI = 서버에 로그인된 claude CLI */
+  authType: "TOKEN" | "LOCAL_CLI";
   accountEmail: string | null;
   subscriptionType: string | null;
   isActive: boolean;
-  tokenPreview: string;
+  /** LOCAL_CLI는 토큰이 없어 null */
+  tokenPreview: string | null;
   model: string | null;
   effort: string | null;
   monthlyBudgetUsd: number | null;
@@ -53,6 +63,10 @@ export default function AccountPage() {
   const [token, setToken] = useState("");
   const [label, setLabel] = useState("");
   const [submitting, setSubmitting] = useState(false);
+  // 서버가 로컬 CLI 계정을 허용할 때만 연결 폼을 보인다.
+  const [localCliEnabled, setLocalCliEnabled] = useState(false);
+  const [cliLabel, setCliLabel] = useState("");
+  const [cliSubmitting, setCliSubmitting] = useState(false);
 
   const load = useCallback(async () => {
     try {
@@ -66,6 +80,13 @@ export default function AccountPage() {
   useEffect(() => {
     load();
   }, [load]);
+
+  useEffect(() => {
+    api
+      .get<{ enabled: boolean }>("/claude-accounts/local-cli")
+      .then((r) => setLocalCliEnabled(r.enabled))
+      .catch(() => setLocalCliEnabled(false));
+  }, []);
 
   async function addAccount(e: React.FormEvent) {
     e.preventDefault();
@@ -83,6 +104,23 @@ export default function AccountPage() {
       toast.error((e as Error).message);
     } finally {
       setSubmitting(false);
+    }
+  }
+
+  async function addLocalCliAccount(e: React.FormEvent) {
+    e.preventDefault();
+    setCliSubmitting(true);
+    try {
+      await api.post("/claude-accounts/local-cli", {
+        label: cliLabel || undefined,
+      });
+      toast.success("로컬 CLI 계정이 연결되었습니다.");
+      setCliLabel("");
+      await load();
+    } catch (e) {
+      toast.error((e as Error).message);
+    } finally {
+      setCliSubmitting(false);
     }
   }
 
@@ -169,6 +207,36 @@ export default function AccountPage() {
               {submitting ? "연결 중..." : "계정 연결"}
             </Button>
           </form>
+
+          {localCliEnabled && (
+            <form
+              onSubmit={addLocalCliAccount}
+              className="space-y-3 border-t border-border pt-4"
+            >
+              <div className="text-sm text-muted-foreground">
+                <p className="mb-1 font-medium text-foreground">
+                  또는 서버의 로컬 CLI 로그인 사용
+                </p>
+                <p>
+                  토큰 없이 이 서버에 로그인된 <Mono>claude</Mono> CLI로
+                  실행합니다. 사용량은 서버 운영자의 Claude 구독으로 과금됩니다.
+                </p>
+              </div>
+              <div className="space-y-1.5">
+                <Label htmlFor="cli-label">계정 라벨 (선택)</Label>
+                <Input
+                  id="cli-label"
+                  value={cliLabel}
+                  onChange={(e) => setCliLabel(e.target.value)}
+                  placeholder="예: 로컬 CLI"
+                />
+              </div>
+              <Button type="submit" variant="secondary" disabled={cliSubmitting}>
+                <Terminal className="size-4" />
+                {cliSubmitting ? "연결 중..." : "로컬 CLI 연결"}
+              </Button>
+            </form>
+          )}
         </CardContent>
       </Card>
 
@@ -195,7 +263,11 @@ export default function AccountPage() {
                   key={a.id}
                   className="flex flex-wrap items-center gap-3 py-3"
                 >
-                  <KeyRound className="size-4 shrink-0 text-muted-foreground" />
+                  {a.authType === "LOCAL_CLI" ? (
+                    <Terminal className="size-4 shrink-0 text-muted-foreground" />
+                  ) : (
+                    <KeyRound className="size-4 shrink-0 text-muted-foreground" />
+                  )}
                   <div className="min-w-0 flex-1">
                     <div className="flex items-center gap-2">
                       <span className="truncate font-medium">{a.label}</span>
@@ -207,7 +279,11 @@ export default function AccountPage() {
                       )}
                     </div>
                     <div className="mt-0.5">
-                      <Mono>{a.tokenPreview}</Mono>
+                      {a.authType === "LOCAL_CLI" ? (
+                        <Badge variant="muted">로컬 CLI 로그인</Badge>
+                      ) : (
+                        <Mono>{a.tokenPreview}</Mono>
+                      )}
                     </div>
                     {/* 계정별 실행 모델·effort (빈 값 = 서버 기본) */}
                     <div className="mt-2 flex flex-wrap items-center gap-2">

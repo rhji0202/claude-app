@@ -12,6 +12,12 @@ export interface ChangelogEntry {
 
 export const CHANGELOG: ChangelogEntry[] = [
   {
+    date: "2026-12-08",
+    changes: [
+      { kind: "new", text: "토큰 없이 서버에 로그인된 Claude CLI로 실행하는 '로컬 CLI' 계정 연결(서버에서 켠 경우)" },
+    ],
+  },
+  {
     date: "2026-10-08",
     changes: [
       { kind: "new", text: "최신 모델(Opus·Sonnet·Haiku 5.5, Fable 5.1) 지원 — 계열만 고르면 새 모델이 나와도 자동으로 최신 사용" },
