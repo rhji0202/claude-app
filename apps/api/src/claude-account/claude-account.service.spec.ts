@@ -118,49 +118,100 @@ describe("ClaudeAccountService", () => {
     });
   });
 
-  describe("getActiveToken", () => {
+  describe("getActiveCredential", () => {
     it("활성 계정이 없으면 null", async () => {
       db.claudeAccount.findFirst.mockResolvedValue(null);
-      expect(await service.getActiveToken("u1")).toBeNull();
+      expect(await service.getActiveCredential("u1")).toBeNull();
     });
 
-    it("활성 계정이 있으면 복호화된 토큰", async () => {
+    it("토큰 계정이면 복호화된 토큰과 계정 id", async () => {
       const enc = crypto.encrypt("sk-ant-oat01-ACTIVE");
-      db.claudeAccount.findFirst.mockResolvedValue({ accessTokenEnc: enc });
-      expect(await service.getActiveToken("u1")).toBe("sk-ant-oat01-ACTIVE");
+      db.claudeAccount.findFirst.mockResolvedValue({
+        id: "a1",
+        authType: "TOKEN",
+        accessTokenEnc: enc,
+      });
+      expect(await service.getActiveCredential("u1")).toEqual({
+        accountId: "a1",
+        credential: { kind: "token", token: "sk-ant-oat01-ACTIVE" },
+      });
+    });
+
+    it("로컬 CLI 계정이면 토큰 없이 local-cli", async () => {
+      db.claudeAccount.findFirst.mockResolvedValue({
+        id: "a-cli",
+        authType: "LOCAL_CLI",
+        accessTokenEnc: null,
+      });
+      expect(await service.getActiveCredential("u1")).toEqual({
+        accountId: "a-cli",
+        credential: { kind: "local-cli" },
+      });
+    });
+
+    it("토큰을 복호화하지 못하면 null(.env 폴백으로 넘긴다)", async () => {
+      db.claudeAccount.findFirst.mockResolvedValue({
+        id: "a1",
+        authType: "TOKEN",
+        accessTokenEnc: "corrupted",
+      });
+      expect(await service.getActiveCredential("u1")).toBeNull();
     });
   });
 
-  describe("getTokenById", () => {
-    it("존재하는 계정이면 복호화 토큰", async () => {
+  describe("getCredentialById", () => {
+    it("존재하는 토큰 계정이면 복호화 토큰", async () => {
       const enc = crypto.encrypt("sk-ant-oat01-BYID");
-      db.claudeAccount.findUnique.mockResolvedValue({ accessTokenEnc: enc });
-      expect(await service.getTokenById("a1")).toBe("sk-ant-oat01-BYID");
+      db.claudeAccount.findUnique.mockResolvedValue({
+        id: "a1",
+        authType: "TOKEN",
+        accessTokenEnc: enc,
+      });
+      expect(await service.getCredentialById("a1")).toEqual({
+        accountId: "a1",
+        credential: { kind: "token", token: "sk-ant-oat01-BYID" },
+      });
     });
 
     it("없으면 null", async () => {
       db.claudeAccount.findUnique.mockResolvedValue(null);
-      expect(await service.getTokenById("nope")).toBeNull();
+      expect(await service.getCredentialById("nope")).toBeNull();
     });
 
-    it("expectedUserId가 소유자와 일치하면 토큰 반환", async () => {
+    it("expectedUserId가 소유자와 일치하면 자격증명 반환", async () => {
       const enc = crypto.encrypt("sk-ant-oat01-OWNED");
       db.claudeAccount.findUnique.mockResolvedValue({
+        id: "a1",
         userId: "owner-1",
+        authType: "TOKEN",
         accessTokenEnc: enc,
       });
-      expect(await service.getTokenById("a1", "owner-1")).toBe(
-        "sk-ant-oat01-OWNED",
-      );
+      expect(await service.getCredentialById("a1", "owner-1")).toEqual({
+        accountId: "a1",
+        credential: { kind: "token", token: "sk-ant-oat01-OWNED" },
+      });
     });
 
     it("expectedUserId가 소유자와 다르면 null(토큰 미노출)", async () => {
       const enc = crypto.encrypt("sk-ant-oat01-OTHER");
       db.claudeAccount.findUnique.mockResolvedValue({
+        id: "a1",
         userId: "owner-1",
+        authType: "TOKEN",
         accessTokenEnc: enc,
       });
-      expect(await service.getTokenById("a1", "attacker")).toBeNull();
+      expect(await service.getCredentialById("a1", "attacker")).toBeNull();
+    });
+
+    it("로컬 CLI 계정도 소유자가 다르면 null", async () => {
+      // 남의 로컬 CLI 계정을 지정해 그 계정에 사용량을 귀속시키지 못하게 한다.
+      db.claudeAccount.findUnique.mockResolvedValue({
+        id: "a-cli",
+        userId: "owner-1",
+        authType: "LOCAL_CLI",
+        accessTokenEnc: null,
+      });
+      expect(await service.getCredentialById("a-cli", "attacker")).toBeNull();
     });
   });
 

@@ -6,7 +6,10 @@ import * as path from "node:path";
 import pLimit from "p-limit";
 import { PrismaService } from "../prisma/prisma.service";
 import { CryptoService } from "../crypto/crypto.service";
-import { ClaudeAccountService } from "../claude-account/claude-account.service";
+import {
+  ClaudeAccountService,
+  type ClaudeCredential,
+} from "../claude-account/claude-account.service";
 import type { AgentUsage } from "@claude-app/shared";
 import { DEFAULT_MODEL } from "@claude-app/shared";
 // 타입 전용 import — 컴파일 시 지워지므로 SDK 런타임 동적 로드에 영향 없다.
@@ -319,6 +322,7 @@ export class AgentService {
    * SDK 서브프로세스로 전달할 env 조립.
    * - env는 화이트리스트로 새로 만든다(호스트 값 상속 차단) — 아래 상세.
    * - Anthropic 자격증명 우선순위: 프로젝트 지정 계정 → 실행 사용자 활성 계정 → .env 폴백.
+   *   계정은 토큰 또는 로컬 CLI 로그인(ClaudeCredential)을 준다.
    * - git 토큰: 프로젝트 gitToken → GITHUB_TOKEN/GH_TOKEN.
    */
   private async buildEnv(
@@ -351,33 +355,32 @@ export class AgentService {
     }
 
     // 실행 자격증명 우선순위: 프로젝트 지정 계정 → 사용자 활성 계정 → .env 폴백.
-    // 사용량 귀속을 위해 토큰뿐 아니라 실제로 쓰인 계정 id도 함께 확정한다.
-    let token: string | null = null;
-    let accountId: string | null = null;
-    if (claudeAccountId) {
-      token = await this.claudeAccounts.getTokenById(
-        claudeAccountId,
-        accountOwnerId,
-      );
-      if (token) accountId = claudeAccountId;
-    }
-    if (!token && userId) {
-      token = await this.claudeAccounts.getActiveToken(userId);
-      if (token) accountId = await this.claudeAccounts.getActiveAccountId(userId);
-    }
-    if (!token) {
-      token = this.config.get<string>("ANTHROPIC_OAUTH_TOKEN") ?? null;
-      // .env 폴백은 특정 계정에 귀속되지 않으므로 accountId는 null로 둔다.
-    }
+    // 사용량 귀속을 위해 자격증명뿐 아니라 실제로 쓰인 계정 id도 함께 확정한다.
+    const resolved =
+      (claudeAccountId
+        ? await this.claudeAccounts.getCredentialById(
+            claudeAccountId,
+            accountOwnerId,
+          )
+        : null) ??
+      (userId ? await this.claudeAccounts.getActiveCredential(userId) : null);
+    // .env 폴백은 특정 계정에 귀속되지 않으므로 accountId는 null로 둔다.
+    const fallbackToken = this.config.get<string>("ANTHROPIC_OAUTH_TOKEN");
+    const credential: ClaudeCredential | null =
+      resolved?.credential ??
+      (fallbackToken ? { kind: "token", token: fallbackToken } : null);
+    const accountId = resolved?.accountId ?? null;
 
     // 값이 없거나 어느 쪽이든, 두 자격증명이 동시에 있으면 CLI가 혼동하므로 정리한다.
     delete env.ANTHROPIC_API_KEY;
     delete env.CLAUDE_CODE_OAUTH_TOKEN;
-    if (token) {
+    if (credential?.kind === "token") {
       // sk-ant-oat…은 OAuth 토큰(구독/CLI 로그인) → OAuth 경로. 그 외는 API 키.
+      const { token } = credential;
       if (token.startsWith("sk-ant-oat")) env.CLAUDE_CODE_OAUTH_TOKEN = token;
       else env.ANTHROPIC_API_KEY = token;
     }
+    // local-cli는 토큰 변수를 두지 않는다 — CLI가 HOME 아래 로그인 정보로 인증한다.
 
     // git 자격증명도 프로젝트 설정이 유일한 출처다. 호스트에 남은 값이 상속되면
     // 프로젝트 토큰이 없을 때 claude-app의 토큰으로 남의 저장소에 접근하게 된다.

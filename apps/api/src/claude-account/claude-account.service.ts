@@ -5,6 +5,7 @@ import {
   NotFoundException,
 } from "@nestjs/common";
 import { modelSupportsEffort } from "@claude-app/shared";
+import { ClaudeAuthType } from "@prisma/client";
 import { PrismaService } from "../prisma/prisma.service";
 import { CryptoService } from "../crypto/crypto.service";
 
@@ -21,6 +22,20 @@ export interface ClaudeAccountDto {
   /** 이 계정의 월 예산(USD). null → 무제한. */
   monthlyBudgetUsd: number | null;
   createdAt: string;
+}
+
+/**
+ * 실행 자격증명. 토큰 계정은 복호화한 토큰을, 로컬 CLI 계정은 서버에 로그인된
+ * claude CLI를 쓴다(토큰 없음).
+ */
+export type ClaudeCredential =
+  | { kind: "token"; token: string }
+  | { kind: "local-cli" };
+
+/** 자격증명과 그것을 제공한 계정 id(사용량 귀속용). */
+export interface AccountCredential {
+  accountId: string;
+  credential: ClaudeCredential;
 }
 
 /** 실행에 쓸 모델·effort (계정 지정값 또는 null). */
@@ -120,49 +135,55 @@ export class ClaudeAccountService {
   }
 
   /**
-   * 사용자의 활성 계정 액세스 토큰(복호화). 없으면 null (호출부가 .env 폴백 처리).
+   * 사용자의 활성 계정 자격증명. 활성 계정이 없거나 토큰을 복호화하지 못하면 null
+   * (호출부가 .env 폴백 처리).
    */
-  async getActiveToken(userId: string): Promise<string | null> {
+  async getActiveCredential(userId: string): Promise<AccountCredential | null> {
     const acc = await this.prisma.claudeAccount.findFirst({
       where: { userId, isActive: true },
     });
-    if (!acc) return null;
-    return this.crypto.decryptOptional(acc.accessTokenEnc);
+    return acc ? this.toAccountCredential(acc) : null;
   }
 
   /**
-   * 사용자의 활성 계정 id(복호화 없이). 사용량 귀속용 — 활성 계정이 없으면 null.
-   */
-  async getActiveAccountId(userId: string): Promise<string | null> {
-    const acc = await this.prisma.claudeAccount.findFirst({
-      where: { userId, isActive: true },
-      select: { id: true },
-    });
-    return acc?.id ?? null;
-  }
-
-  /**
-   * 특정 계정 id의 액세스 토큰(복호화). 프로젝트 지정 계정 실행용. 없으면 null.
+   * 특정 계정 id의 자격증명. 프로젝트 지정 계정 실행용. 없으면 null.
    *
    * expectedUserId가 주어지면 계정 소유자가 그 사용자와 일치할 때만 반환한다
    * (confused-deputy 방지: 실행 경로가 다른 사용자의 계정 토큰을 임의 id로
    * 복호화하지 못하도록 읽기 시점에도 소유권을 재확인). 소유자 불일치면 null.
    */
-  async getTokenById(
+  async getCredentialById(
     accountId: string,
     expectedUserId?: string | null,
-  ): Promise<string | null> {
+  ): Promise<AccountCredential | null> {
     const acc = await this.prisma.claudeAccount.findUnique({
       where: { id: accountId },
     });
     if (!acc) return null;
     if (expectedUserId && acc.userId !== expectedUserId) {
       this.logger.warn(
-        `계정 ${accountId} 소유권 불일치(소유자≠${expectedUserId}) — 토큰 반환 거부`,
+        `계정 ${accountId} 소유권 불일치(소유자≠${expectedUserId}) — 자격증명 반환 거부`,
       );
       return null;
     }
-    return this.crypto.decryptOptional(acc.accessTokenEnc);
+    return this.toAccountCredential(acc);
+  }
+
+  /** DB 행 → 자격증명. 토큰 계정인데 복호화에 실패하면 null. */
+  private toAccountCredential(acc: {
+    id: string;
+    authType: ClaudeAuthType;
+    accessTokenEnc: string | null;
+  }): AccountCredential | null {
+    switch (acc.authType) {
+      case ClaudeAuthType.LOCAL_CLI:
+        return { accountId: acc.id, credential: { kind: "local-cli" } };
+      case ClaudeAuthType.TOKEN: {
+        const token = this.crypto.decryptOptional(acc.accessTokenEnc);
+        if (!token) return null;
+        return { accountId: acc.id, credential: { kind: "token", token } };
+      }
+    }
   }
 
   private toDto(a: {
