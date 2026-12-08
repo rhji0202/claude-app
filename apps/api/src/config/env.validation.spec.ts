@@ -16,6 +16,13 @@ describe("validateEnv — 로컬 CLI 설정", () => {
       expect(validateEnv(REQUIRED).CLAUDE_LOCAL_CLI_ENABLED).toBe(false);
     });
 
+    it("빈 값은 미설정과 같이 꺼짐(CLAUDE_CLI_PATH와 같은 규칙)", () => {
+      expect(
+        validateEnv({ ...REQUIRED, CLAUDE_LOCAL_CLI_ENABLED: "" })
+          .CLAUDE_LOCAL_CLI_ENABLED,
+      ).toBe(false);
+    });
+
     it('"false"는 꺼짐(문자열이 truthy라고 켜지면 안 된다)', () => {
       expect(
         validateEnv({ ...REQUIRED, CLAUDE_LOCAL_CLI_ENABLED: "false" })
@@ -30,7 +37,7 @@ describe("validateEnv — 로컬 CLI 설정", () => {
       ).toBe(true);
     });
 
-    it.each(["1", "yes", "TRUE", ""])("%p는 부팅을 막는다", (v) => {
+    it.each(["1", "yes", "TRUE", " "])("%p는 부팅을 막는다", (v) => {
       expect(() =>
         validateEnv({ ...REQUIRED, CLAUDE_LOCAL_CLI_ENABLED: v }),
       ).toThrow("CLAUDE_LOCAL_CLI_ENABLED");

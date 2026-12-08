@@ -33,11 +33,16 @@ export const envSchema = z.object({
   ANTHROPIC_OAUTH_TOKEN: z.string().optional(),
   // '로컬 CLI' 계정 허용 여부. 켜면 누구나 서버에 로그인된 claude CLI(운영자 구독)로
   // 실행할 수 있다. "true"/"false"만 받는다 — z.coerce.boolean은 "false"도 true로 만든다.
+  // 빈 값(`CLAUDE_LOCAL_CLI_ENABLED=`, compose의 `${X:-}`)은 미설정과 같이 꺼짐으로 본다.
   CLAUDE_LOCAL_CLI_ENABLED: z
-    .enum(["true", "false"], {
-      message: 'CLAUDE_LOCAL_CLI_ENABLED는 "true" 또는 "false"여야 합니다.',
-    })
-    .default("false")
+    .preprocess(
+      (v) => (v === "" ? undefined : v),
+      z
+        .enum(["true", "false"], {
+          message: 'CLAUDE_LOCAL_CLI_ENABLED는 "true" 또는 "false"여야 합니다.',
+        })
+        .default("false"),
+    )
     .transform((v) => v === "true"),
   // 에이전트 실행에 쓸 claude 실행 파일(선택). 미설정 시 SDK 내장 CLI를 쓴다.
   // SDK는 실행 디렉터리(worktree)에서 띄우므로 절대경로만 받고, 오타로 첫 실행이
