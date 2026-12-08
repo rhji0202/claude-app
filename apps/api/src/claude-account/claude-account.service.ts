@@ -4,6 +4,7 @@ import {
   Logger,
   NotFoundException,
 } from "@nestjs/common";
+import { ConfigService } from "@nestjs/config";
 import { modelSupportsEffort } from "@claude-app/shared";
 import { ClaudeAuthType } from "@prisma/client";
 import { PrismaService } from "../prisma/prisma.service";
@@ -12,10 +13,13 @@ import { CryptoService } from "../crypto/crypto.service";
 export interface ClaudeAccountDto {
   id: string;
   label: string;
+  /** TOKEN = 붙여넣은 토큰, LOCAL_CLI = 서버에 로그인된 claude CLI. */
+  authType: ClaudeAuthType;
   accountEmail: string | null;
   subscriptionType: string | null;
   isActive: boolean;
-  tokenPreview: string;
+  /** 토큰 앞부분 미리보기. LOCAL_CLI는 토큰이 없어 null. */
+  tokenPreview: string | null;
   /** 이 계정으로 실행 시 모델·effort(미지정 시 null → 전역 기본) */
   model: string | null;
   effort: string | null;
@@ -56,6 +60,7 @@ export class ClaudeAccountService {
   constructor(
     private readonly prisma: PrismaService,
     private readonly crypto: CryptoService,
+    private readonly config: ConfigService,
   ) {}
 
   /**
@@ -74,6 +79,41 @@ export class ClaudeAccountService {
         "올바른 토큰이 아닙니다. sk-ant-oat01-... (또는 sk-ant-api03-...) 형식이어야 합니다.",
       );
 
+    return this.createAccount(userId, label, {
+      authType: ClaudeAuthType.TOKEN,
+      accessTokenEnc: this.crypto.encrypt(trimmed),
+    });
+  }
+
+  /** 서버가 '로컬 CLI' 계정을 허용하는가(CLAUDE_LOCAL_CLI_ENABLED). */
+  isLocalCliEnabled(): boolean {
+    return this.config.get<boolean>("CLAUDE_LOCAL_CLI_ENABLED") ?? false;
+  }
+
+  /**
+   * 서버에 로그인된 claude CLI(운영자 구독)로 실행하는 계정 추가. 토큰은 저장하지 않는다.
+   * 서버 스위치가 꺼져 있으면 거부한다. 첫 계정은 자동 활성화.
+   */
+  async addLocalCliAccount(
+    userId: string,
+    label?: string,
+  ): Promise<ClaudeAccountDto> {
+    if (!this.isLocalCliEnabled())
+      throw new BadRequestException(
+        "이 서버는 로컬 CLI 로그인 사용이 꺼져 있습니다. 토큰으로 계정을 연결하세요.",
+      );
+    return this.createAccount(userId, label, {
+      authType: ClaudeAuthType.LOCAL_CLI,
+      accessTokenEnc: null,
+    });
+  }
+
+  /** 계정 생성 공통: 라벨 기본값, 첫 계정 자동 활성화. */
+  private async createAccount(
+    userId: string,
+    label: string | undefined,
+    credential: { authType: ClaudeAuthType; accessTokenEnc: string | null },
+  ): Promise<ClaudeAccountDto> {
     const existingCount = await this.prisma.claudeAccount.count({
       where: { userId },
     });
@@ -81,7 +121,7 @@ export class ClaudeAccountService {
       data: {
         userId,
         label: label?.trim() || `Claude 계정 ${existingCount + 1}`,
-        accessTokenEnc: this.crypto.encrypt(trimmed),
+        ...credential,
         scopes: [],
         isActive: existingCount === 0,
       },
@@ -189,6 +229,7 @@ export class ClaudeAccountService {
   private toDto(a: {
     id: string;
     label: string;
+    authType: ClaudeAuthType;
     accountEmail: string | null;
     subscriptionType: string | null;
     accessTokenEnc: string | null;
@@ -198,22 +239,28 @@ export class ClaudeAccountService {
     monthlyBudgetUsd: number | null;
     createdAt: Date;
   }): ClaudeAccountDto {
-    // 토큰 프리뷰: 앞 12자 + …(값은 절대 전체 노출 안 함). 복호화 실패 시 표시만 생략.
-    let preview = "sk-ant-…";
-    const plain = this.crypto.decryptOptional(a.accessTokenEnc);
-    if (plain) preview = `${plain.slice(0, 14)}…`;
     return {
       id: a.id,
       label: a.label,
+      authType: a.authType,
       accountEmail: a.accountEmail,
       subscriptionType: a.subscriptionType,
       isActive: a.isActive,
-      tokenPreview: preview,
+      tokenPreview:
+        a.authType === ClaudeAuthType.TOKEN
+          ? this.tokenPreview(a.accessTokenEnc)
+          : null,
       model: a.model,
       effort: a.effort,
       monthlyBudgetUsd: a.monthlyBudgetUsd,
       createdAt: a.createdAt.toISOString(),
     };
+  }
+
+  /** 토큰 프리뷰: 앞 14자 + …(값은 절대 전체 노출 안 함). 복호화 실패 시 표시만 생략. */
+  private tokenPreview(accessTokenEnc: string | null): string {
+    const plain = this.crypto.decryptOptional(accessTokenEnc);
+    return plain ? `${plain.slice(0, 14)}…` : "sk-ant-…";
   }
 
   /** 계정의 라벨·모델·effort 수정. 본인 계정만. */
