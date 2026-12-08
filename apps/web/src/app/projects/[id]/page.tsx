@@ -40,6 +40,13 @@ interface ShareLink {
   expiresAt: string | null;
   createdAt: string;
 }
+/** 실행 계정 선택용(내 Claude 계정 목록) */
+interface ClaudeAccountRef {
+  id: string;
+  label: string;
+  authType: "TOKEN" | "LOCAL_CLI";
+}
+
 interface NamedRef {
   id: string;
   name: string;
@@ -75,10 +82,13 @@ export default function ProjectDetailPage() {
   // 월 예산(USD). 빈 문자열 = 무제한. 저장 시 null(해제) 또는 숫자.
   const [budgetInput, setBudgetInput] = useState("");
   const [savingBudget, setSavingBudget] = useState(false);
+  // 이 프로젝트를 실행할 Claude 계정. 빈 값 = 실행 사용자의 활성 계정.
+  const [accounts, setAccounts] = useState<ClaudeAccountRef[]>([]);
+  const [savingAccount, setSavingAccount] = useState(false);
 
   const load = useCallback(async () => {
     try {
-      const [p, sh, lk, sk, ask, mc, amc] = await Promise.all([
+      const [p, sh, lk, sk, ask, mc, amc, acc] = await Promise.all([
         api.get<Project>(`/projects/${id}`),
         api.get<Share[]>(`/projects/${id}/shares`),
         api.get<ShareLink[]>(`/projects/${id}/share-links`),
@@ -86,8 +96,10 @@ export default function ProjectDetailPage() {
         api.get<NamedRef[]>(`/projects/${id}/skills`),
         api.get<NamedRef[]>(`/mcp`),
         api.get<NamedRef[]>(`/projects/${id}/mcp`),
+        api.get<ClaudeAccountRef[]>(`/claude-accounts`),
       ]);
       setProject(p);
+      setAccounts(acc);
       setAutoPr(Boolean(p.autoPr));
       setAutoMerge(Boolean(p.autoMerge));
       setAutoTriage(Boolean(p.autoTriage));
@@ -177,6 +189,22 @@ export default function ProjectDetailPage() {
       toast.error((e as Error).message);
     } finally {
       setSavingHook(false);
+    }
+  }
+
+  async function saveClaudeAccount(accountId: string) {
+    setSavingAccount(true);
+    try {
+      // "" → 지정 해제(실행 사용자의 활성 계정 사용). 소유권은 API가 검사한다.
+      await api.patch(`/projects/${id}`, { claudeAccountId: accountId });
+      toast.success(
+        accountId ? "실행 계정을 변경했습니다." : "실행 계정 지정을 해제했습니다.",
+      );
+      await load();
+    } catch (e) {
+      toast.error((e as Error).message);
+    } finally {
+      setSavingAccount(false);
     }
   }
 
@@ -553,6 +581,40 @@ export default function ProjectDetailPage() {
                 </Button>
               )}
             </div>
+          </CardContent>
+        </Card>
+
+        {/* 실행 Claude 계정 */}
+        <Card>
+          <CardHeader>
+            <CardTitle className="text-sm">Claude 계정</CardTitle>
+            <p className="text-sm text-muted-foreground">
+              이 프로젝트의 채팅·이슈를 실행할 계정입니다. 지정하지 않으면 실행하는
+              사용자의 활성 계정을 씁니다.
+            </p>
+          </CardHeader>
+          <CardContent>
+            <select
+              className="rounded-md border border-border bg-background px-2 py-1.5 text-sm disabled:opacity-50"
+              value={project.claudeAccountId ?? ""}
+              disabled={savingAccount}
+              onChange={(e) => saveClaudeAccount(e.target.value)}
+            >
+              <option value="">지정 안 함 (활성 계정 사용)</option>
+              {accounts.map((a) => (
+                <option key={a.id} value={a.id}>
+                  {a.label}
+                  {a.authType === "LOCAL_CLI" ? " · 로컬 CLI" : ""}
+                </option>
+              ))}
+              {/* 다른 사용자(프로젝트 소유자)의 계정이 지정돼 있으면 내 목록에 없다 */}
+              {project.claudeAccountId &&
+                !accounts.some((a) => a.id === project.claudeAccountId) && (
+                  <option value={project.claudeAccountId} disabled>
+                    다른 사용자의 계정
+                  </option>
+                )}
+            </select>
           </CardContent>
         </Card>
 
