@@ -1109,6 +1109,178 @@ describe("AgentService.runStream — Query 제어 핸들", () => {
   });
 });
 
+/**
+ * 회귀: 지워진 세션(CLI가 정리한 트랜스크립트)을 resume하면 SDK는 서브프로세스를
+ * 죽이는 대신 오류 result("No conversation found …")를 먼저 내고 그 뒤에 throw한다.
+ * result를 받자마자 오류로 끝내 새 세션 폴백이 돌지 않았고, 사용자는 답 대신
+ * 그 오류 문구를 봤다.
+ */
+describe("AgentService — 없는 세션 resume 폴백", () => {
+  const MISSING = "No conversation found with session ID: 죽은세션";
+  let service: AgentService;
+  let sdkQuery: jest.Mock;
+
+  /** SDK 메시지를 차례로 내고, thrown이 있으면 마지막에 던지는 가짜 Query. */
+  function fakeQuery(seq: unknown[], thrown?: string) {
+    async function* gen() {
+      for (const m of seq) yield m;
+      if (thrown) throw new Error(thrown);
+    }
+    return Object.assign(gen(), {
+      interrupt: jest.fn(),
+      setModel: jest.fn(),
+      getContextUsage: jest.fn().mockResolvedValue(null),
+    });
+  }
+
+  /** 실제 SDK(0.3.x)가 비성공 result를 낸 뒤 던지는 순서를 그대로 흉내 낸다. */
+  const failing = (error: string, before: unknown[] = []) =>
+    fakeQuery(
+      [
+        ...before,
+        {
+          type: "result",
+          subtype: "error_during_execution",
+          is_error: true,
+          errors: [error],
+        },
+      ],
+      `Claude Code returned an error result: ${error}`,
+    );
+  const started = { type: "system", subtype: "init", session_id: "살아있는세션" };
+  const partialAnswer = [
+    started,
+    {
+      type: "assistant",
+      message: { id: "m1", content: [{ type: "text", text: "부분 답변" }] },
+    },
+  ];
+
+  beforeEach(async () => {
+    const sdk = (await import("@anthropic-ai/claude-agent-sdk")) as unknown as {
+      query: jest.Mock;
+    };
+    sdkQuery = sdk.query;
+    sdkQuery.mockReset();
+    // 폴백 재시도(새 세션)는 정상 응답한다.
+    sdkQuery.mockImplementation(() =>
+      fakeQuery([
+        { type: "system", subtype: "init", session_id: "새세션" },
+        { type: "result", subtype: "success", result: "새 답변" },
+      ]),
+    );
+    const prisma = {
+      project: {
+        findUnique: jest.fn().mockResolvedValue({
+          id: "p1",
+          gitTokenEnc: null,
+          claudeAccountId: null,
+          ownerId: "u1",
+        }),
+      },
+      projectMcpServer: { findMany: jest.fn().mockResolvedValue([]) },
+      projectSkill: { findMany: jest.fn().mockResolvedValue([]) },
+    };
+    service = new AgentService(
+      prisma as unknown as PrismaService,
+      { decryptOptional: () => null } as unknown as CryptoService,
+      { get: jest.fn().mockReturnValue(undefined) } as unknown as ConfigService,
+      {
+        getModelConfig: jest.fn().mockResolvedValue({
+          model: "haiku",
+          effort: null,
+          effortSupported: false,
+        }),
+        getActiveCredential: jest.fn().mockResolvedValue(null),
+        getCredentialById: jest.fn().mockResolvedValue(null),
+      } as unknown as ClaudeAccountService,
+    );
+  });
+
+  // 뒤 describe들은 query 목을 비우지 않고 calls[0]을 읽는다 — 호출 이력을 남기지 않는다.
+  afterEach(() => sdkQuery.mockReset());
+
+  it("runStream: 새 세션으로 재시도해 답변하고 맥락 소실을 알린다", async () => {
+    sdkQuery.mockImplementationOnce(() => failing(MISSING));
+
+    const events: AgentStreamEvent[] = [];
+    await service.runStream(
+      "p1",
+      { prompt: "hi", cwd: "/wt", resume: "죽은세션" },
+      (e) => events.push(e),
+    );
+
+    expect(sdkQuery).toHaveBeenCalledTimes(2);
+    expect(sdkQuery.mock.calls[0][0].options.resume).toBe("죽은세션");
+    expect(sdkQuery.mock.calls[1][0].options.resume).toBeUndefined();
+    expect(events.map((e) => e.type)).toEqual([
+      "session_reset",
+      "session",
+      "done",
+    ]);
+    // 채팅은 session 이벤트의 id를 다음 resume용으로 저장한다.
+    expect(events[1]).toEqual({ type: "session", sessionId: "새세션" });
+    expect(events[2]).toMatchObject({ text: "새 답변", sessionId: "새세션" });
+  });
+
+  it("run: 새 세션으로 재시도해 성공 결과를 돌려준다", async () => {
+    sdkQuery.mockImplementationOnce(() => failing(MISSING));
+
+    const res = await service.run("p1", {
+      prompt: "hi",
+      cwd: "/wt",
+      resume: "죽은세션",
+    });
+
+    expect(sdkQuery).toHaveBeenCalledTimes(2);
+    expect(sdkQuery.mock.calls[1][0].options.resume).toBeUndefined();
+    expect(res).toMatchObject({
+      status: "ok",
+      text: "새 답변",
+      sessionId: "새세션",
+    });
+  });
+
+  // 재시도하면 안 되는 경우: 이미 내용을 받았거나(중복 답변), resume한 세션이 시작된 뒤
+  // 끝났거나(사용자 중단 — 새 세션으로 다시 돌리면 맥락을 잃는다), resume이 없었다.
+  const noRetry = [
+    ["내용을 받은 뒤의 오류", "살아있는세션", partialAnswer],
+    ["세션이 시작된 뒤 내용 전의 오류(중단 등)", "살아있는세션", [started]],
+    ["resume 없는 실행의 오류", undefined, []],
+  ] as const;
+
+  it.each(noRetry)(
+    "runStream: %s는 재시도 없이 오류로 끝난다",
+    async (_name, resume, before) => {
+      sdkQuery.mockImplementationOnce(() => failing("API 오류", [...before]));
+
+      const events: AgentStreamEvent[] = [];
+      await service.runStream("p1", { prompt: "hi", cwd: "/wt", resume }, (e) =>
+        events.push(e),
+      );
+
+      expect(sdkQuery).toHaveBeenCalledTimes(1);
+      expect(events.some((e) => e.type === "session_reset")).toBe(false);
+      expect(events[events.length - 1]).toMatchObject({
+        type: "error",
+        error: "API 오류",
+      });
+    },
+  );
+
+  it.each(noRetry)(
+    "run: %s는 재시도 없이 오류로 끝난다",
+    async (_name, resume, before) => {
+      sdkQuery.mockImplementationOnce(() => failing("API 오류", [...before]));
+
+      const res = await service.run("p1", { prompt: "hi", cwd: "/wt", resume });
+
+      expect(sdkQuery).toHaveBeenCalledTimes(1);
+      expect(res).toMatchObject({ status: "error", error: "API 오류" });
+    },
+  );
+});
+
 describe("AgentService.runStream — 진행 이벤트 방출", () => {
   let service: AgentService;
   let messages: unknown[];

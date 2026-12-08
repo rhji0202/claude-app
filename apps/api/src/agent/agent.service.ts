@@ -1051,6 +1051,11 @@ export class AgentService {
         }
 
         if (m.type === "result") {
+          // resume한 세션이 시작(init)도 못 하고 끝났다 = 없는 세션. 폴백이 받도록 넘긴다.
+          // 시작된 뒤의 오류(사용자 중단 등)는 새 세션으로 다시 돌리면 맥락을 잃는다.
+          if (m.subtype !== "success" && resumeInFlight && !sessionId) {
+            throw new Error(this.describeResultError(m));
+          }
           const usage = this.parseUsage(m);
           if (m.subtype === "success") {
             // 컨텍스트 잔량을 상태줄에 남긴다. 표시 전용이므로 실패는 무시한다
@@ -1099,8 +1104,8 @@ export class AgentService {
     try {
       await runOnce(opts.resume);
     } catch (err) {
-      // 알 수 없는 세션 resume은 CLI 서브프로세스를 exit 1로 죽인다(init 직후 예외).
-      // 클라이언트에 내용을 아직 안 보냈으면 resume 없이 새 세션으로 재시도한다.
+      // resume이 내용 전에 실패했다(없는 세션이면 SDK가 "No conversation found"
+      // 오류 result를 낸다). 클라이언트에 내용을 아직 안 보냈으면 새 세션으로 재시도한다.
       if (opts.resume && !sawContent) {
         this.logger.warn(
           `resume(${opts.resume}) 실패 — 새 세션으로 재시도: ${String(err)}`,
@@ -1355,6 +1360,11 @@ export class AgentService {
           }
         }
         if (m.type === "result") {
+          // resume한 세션이 시작(init)도 못 하고 끝났다 = 없는 세션. 폴백이 받도록 넘긴다.
+          // 시작된 뒤의 오류(사용자 중단 등)는 새 세션으로 다시 돌리면 맥락을 잃는다.
+          if (m.subtype !== "success" && resumeInFlight && !sessionId) {
+            throw new Error(this.describeResultError(m));
+          }
           const usage = this.parseUsage(m);
           if (m.subtype === "success") {
             return {
@@ -1395,8 +1405,8 @@ export class AgentService {
     try {
       return await runOnce(resume);
     } catch (err) {
-      // 알 수 없는 세션 resume은 CLI 서브프로세스를 exit 1로 죽인다(init 직후 예외).
-      // 내용을 아직 못 받았으면 resume 없이 새 세션으로 재시도.
+      // resume이 내용 전에 실패했다(없는 세션이면 SDK가 "No conversation found"
+      // 오류 result를 낸다). 내용을 아직 못 받았으면 새 세션으로 재시도.
       if (resume && !sawContent) {
         this.logger.warn(
           `resume(${resume}) 실패 — 새 세션으로 재시도: ${String(err)}`,
