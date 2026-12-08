@@ -111,13 +111,23 @@ model User {
   updatedAt     DateTime        @updatedAt
 }
 
+// Claude 계정의 실행 자격증명 종류.
+// TOKEN     = 붙여넣은 setup-token 토큰(accessTokenEnc에 암호화 저장).
+// LOCAL_CLI = 서버에 로그인된 claude CLI(운영자 구독). 토큰을 저장하지 않는다.
+enum ClaudeAuthType {
+  TOKEN
+  LOCAL_CLI
+}
+
 // Claude(Anthropic) OAuth 계정. accessToken/refreshToken은 암호화 저장.
+// TOKEN이면 accessTokenEnc가 반드시 있고 LOCAL_CLI면 반드시 비어 있다(DB CHECK 제약).
 model ClaudeAccount {
   id               String    @id @default(uuid())
   userId           String
   user             User      @relation(fields: [userId], references: [id], onDelete: Cascade)
   label            String
-  accessTokenEnc   String
+  authType         ClaudeAuthType @default(TOKEN)
+  accessTokenEnc   String?
   refreshTokenEnc  String?
   expiresAt        DateTime?
   scopes           String[]

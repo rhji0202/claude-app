@@ -170,7 +170,7 @@ export class ClaudeAccountService {
     label: string;
     accountEmail: string | null;
     subscriptionType: string | null;
-    accessTokenEnc: string;
+    accessTokenEnc: string | null;
     isActive: boolean;
     model: string | null;
     effort: string | null;
