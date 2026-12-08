@@ -1147,8 +1147,9 @@ describe("AgentService — 없는 세션 resume 폴백", () => {
       ],
       `Claude Code returned an error result: ${error}`,
     );
+  const started = { type: "system", subtype: "init", session_id: "살아있는세션" };
   const partialAnswer = [
-    { type: "system", subtype: "init", session_id: "살아있는세션" },
+    started,
     {
       type: "assistant",
       message: { id: "m1", content: [{ type: "text", text: "부분 답변" }] },
@@ -1240,9 +1241,11 @@ describe("AgentService — 없는 세션 resume 폴백", () => {
     });
   });
 
-  // 재시도하면 안 되는 경우: 이미 내용을 받았거나(중복 답변) resume이 없었다(새 세션과 같다).
+  // 재시도하면 안 되는 경우: 이미 내용을 받았거나(중복 답변), resume한 세션이 시작된 뒤
+  // 끝났거나(사용자 중단 — 새 세션으로 다시 돌리면 맥락을 잃는다), resume이 없었다.
   const noRetry = [
-    ["내용을 받은 뒤의 오류", "죽은세션", partialAnswer],
+    ["내용을 받은 뒤의 오류", "살아있는세션", partialAnswer],
+    ["세션이 시작된 뒤 내용 전의 오류(중단 등)", "살아있는세션", [started]],
     ["resume 없는 실행의 오류", undefined, []],
   ] as const;
 
