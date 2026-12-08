@@ -15,6 +15,7 @@ export const CHANGELOG: ChangelogEntry[] = [
     date: "2026-12-08",
     changes: [
       { kind: "new", text: "토큰 없이 서버에 로그인된 Claude CLI로 실행하는 '로컬 CLI' 계정 연결(서버에서 켠 경우)" },
+      { kind: "fixed", text: "오래된 채팅에서 이전 대화를 불러오지 못하면 답 대신 오류가 나던 문제 — 이제 새 대화로 이어서 답변" },
     ],
   },
   {
