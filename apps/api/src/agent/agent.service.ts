@@ -307,6 +307,8 @@ export interface RunStreamOptions extends RunAgentOptions {
 export class AgentService {
   private readonly logger = new Logger(AgentService.name);
   private readonly limit: ReturnType<typeof pLimit>;
+  /** CLAUDE_CLI_PATH. 있으면 모든 실행이 SDK 내장 CLI 대신 이 claude를 쓴다. */
+  private readonly cliPath: string | undefined;
 
   constructor(
     private readonly prisma: PrismaService,
@@ -316,6 +318,7 @@ export class AgentService {
   ) {
     const concurrency = this.config.get<number>("AGENT_CONCURRENCY") ?? 3;
     this.limit = pLimit(concurrency);
+    this.cliPath = this.config.get<string>("CLAUDE_CLI_PATH");
   }
 
   /**
@@ -331,11 +334,16 @@ export class AgentService {
     claudeAccountId?: string | null,
     /** 프로젝트 지정 계정의 기대 소유자(=프로젝트 owner). 읽기 시점 소유권 재확인용. */
     accountOwnerId?: string | null,
-  ): Promise<{
-    env: Record<string, string | undefined>;
-    /** 실제 자격증명을 제공한 계정 id. 사용자 활성 계정 폴백도 반영. .env 폴백이면 null. */
-    accountId: string | null;
-  }> {
+  ): Promise<
+    | {
+        ok: true;
+        env: Record<string, string | undefined>;
+        /** 실제 자격증명을 제공한 계정 id. 사용자 활성 계정 폴백도 반영. .env 폴백이면 null. */
+        accountId: string | null;
+      }
+    /** 실행하면 안 되는 자격증명(서버에서 꺼진 로컬 CLI). 다른 자격증명으로 넘어가지 않는다. */
+    | { ok: false; error: string }
+  > {
     // 서브프로세스 env는 화이트리스트로 새로 만든다(호스트 env 복사 아님).
     //
     // 에이전트는 clone 프로젝트를 cwd로 실행되고, 그 안에서 서버·마이그레이션을
@@ -374,13 +382,30 @@ export class AgentService {
     // 값이 없거나 어느 쪽이든, 두 자격증명이 동시에 있으면 CLI가 혼동하므로 정리한다.
     delete env.ANTHROPIC_API_KEY;
     delete env.CLAUDE_CODE_OAUTH_TOKEN;
-    if (credential?.kind === "token") {
-      // sk-ant-oat…은 OAuth 토큰(구독/CLI 로그인) → OAuth 경로. 그 외는 API 키.
-      const { token } = credential;
-      if (token.startsWith("sk-ant-oat")) env.CLAUDE_CODE_OAUTH_TOKEN = token;
-      else env.ANTHROPIC_API_KEY = token;
+    switch (credential?.kind) {
+      case "token": {
+        // sk-ant-oat…은 OAuth 토큰(구독/CLI 로그인) → OAuth 경로. 그 외는 API 키.
+        const { token } = credential;
+        if (token.startsWith("sk-ant-oat")) env.CLAUDE_CODE_OAUTH_TOKEN = token;
+        else env.ANTHROPIC_API_KEY = token;
+        break;
+      }
+      case "local-cli": {
+        // 서버 스위치가 꺼져 있으면 실행을 실패시킨다. 다른 자격증명으로 조용히
+        // 넘어가면 사용자가 고른 계정과 다른 구독으로 과금된다.
+        if (!this.config.get<boolean>("CLAUDE_LOCAL_CLI_ENABLED"))
+          return {
+            ok: false,
+            error:
+              "이 계정은 서버의 로컬 CLI 로그인으로 실행하는데, 서버에서 로컬 CLI 사용이 꺼져 있습니다(CLAUDE_LOCAL_CLI_ENABLED). 토큰 계정을 쓰거나 관리자에게 문의하세요.",
+          };
+        // 토큰 변수 없이 CLI가 HOME 아래 로그인 정보로 인증한다. 로그인 정보를 다른
+        // 위치에 두는 호스트(CLAUDE_CONFIG_DIR)는 이 모드에서만 그 경로를 넘긴다.
+        const configDir = process.env.CLAUDE_CONFIG_DIR;
+        if (configDir) env.CLAUDE_CONFIG_DIR = configDir;
+        break;
+      }
     }
-    // local-cli는 토큰 변수를 두지 않는다 — CLI가 HOME 아래 로그인 정보로 인증한다.
 
     // git 자격증명도 프로젝트 설정이 유일한 출처다. 호스트에 남은 값이 상속되면
     // 프로젝트 토큰이 없을 때 claude-app의 토큰으로 남의 저장소에 접근하게 된다.
@@ -390,7 +415,7 @@ export class AgentService {
       env.GITHUB_TOKEN = gitToken;
       env.GH_TOKEN = gitToken;
     }
-    return { env, accountId };
+    return { ok: true, env, accountId };
   }
 
   /**
@@ -628,12 +653,17 @@ export class AgentService {
     const systemPrompt = [opts.systemPrompt, skillPrompt]
       .filter(Boolean)
       .join("\n");
-    const { env, accountId } = await this.buildEnv(
+    const built = await this.buildEnv(
       opts.userId,
       gitToken,
       project.claudeAccountId,
       project.ownerId,
     );
+    if (!built.ok) {
+      onEvent({ type: "error", error: built.error });
+      return;
+    }
+    const { env, accountId } = built;
     const { model, effort } = await this.resolveModel(
       opts.userId,
       project.claudeAccountId,
@@ -737,6 +767,10 @@ export class AgentService {
           // 취소 시 SDK가 쿼리를 중단하고 서브프로세스를 정리한다.
           abortController: opts.abortController,
           ...(opts.tools ? { tools: opts.tools } : {}),
+          // 설치된 claude를 쓰라고 지정했으면 SDK 내장 CLI 대신 그것을 띄운다.
+          ...(this.cliPath
+            ? { pathToClaudeCodeExecutable: this.cliPath }
+            : {}),
         },
       });
 
@@ -1235,12 +1269,14 @@ export class AgentService {
       .filter(Boolean)
       .join("\n");
 
-    const { env, accountId } = await this.buildEnv(
+    const built = await this.buildEnv(
       opts.userId,
       gitToken,
       project.claudeAccountId,
       project.ownerId,
     );
+    if (!built.ok) return { status: "error", text: "", error: built.error };
+    const { env, accountId } = built;
     const { model, effort } = await this.resolveModel(
       opts.userId,
       project.claudeAccountId,
@@ -1285,6 +1321,10 @@ export class AgentService {
           // 취소 시 SDK가 쿼리를 중단하고 서브프로세스를 정리한다.
           abortController: opts.abortController,
           ...(opts.tools ? { tools: opts.tools } : {}),
+          // 설치된 claude를 쓰라고 지정했으면 SDK 내장 CLI 대신 그것을 띄운다.
+          ...(this.cliPath
+            ? { pathToClaudeCodeExecutable: this.cliPath }
+            : {}),
         },
       });
 
